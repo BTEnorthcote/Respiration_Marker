@@ -1,0 +1,315 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  CheckCircle, 
+  XCircle, 
+  ChevronRight, 
+  ClipboardCheck, 
+  AlertCircle, 
+  ArrowUpCircle,
+  FileText,
+  Loader2
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+
+// Firebase initialization
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+
+const App = () => {
+  const [response, setResponse] = useState('');
+  const [isMarking, setIsMarking] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [user, setUser] = useState(null);
+
+  const apiKey = ""; // Environment provided
+
+  // Rule 3: Auth Before Queries / App Initialization
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth error:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  const systemInstruction = `
+    You are an expert NCEA Level 2 Biology Marker. 
+    You will mark a student's answer about Mako Shark Respiration (91156) based on this specific schedule:
+
+    CRITERIA:
+    - Achievement (A):
+      1. Describe anaerobic: glucose -> lactic acid + ATP without oxygen.
+      2. Describe aerobic: glucose + oxygen -> CO2 + water + ATP.
+      3. Identify locations: Anaerobic (cytoplasm) AND Aerobic (mitochondria).
+      4. Describe 1 advantage/disadvantage of anaerobic (Fast/no O2 OR inefficient/toxic).
+      5. Describe 1 advantage/disadvantage of aerobic (More ATP/efficient OR slower).
+
+    - Merit (M):
+      1. Explain anaerobic + products (cytoplasm, no O2, lactic acid/toxic, low ATP).
+      2. Explain aerobic + products (matrix/inner membrane, needs O2, high ATP).
+      3. Explain 1 advantage of anaerobic (ATP quickly without O2).
+      4. Explain 1 disadvantage of anaerobic (Toxic/cramping/efficiency link).
+      5. Explain 1 advantage of aerobic (High ATP, no toxins, sustained).
+      6. Explain 1 disadvantage of aerobic (Requires O2, slower production).
+
+    - Excellence (E):
+      1. Discuss where AND when both occur (linked to fast swimming/chasing prey short distances).
+      2. Discuss advantages AND disadvantages of aerobic in the mako shark context.
+      3. Discuss advantages AND disadvantages of anaerobic in the mako shark context.
+
+    GRADING SCALE (Judgement Statement):
+    N1: 1 A point | N2: 2 A points
+    A3: 3 A points | A4: 4 A points
+    M5: 2 M points | M6: 3 M points
+    E7: 1 E point  | E8: 2 E points
+
+    Return your response as structured JSON. Ensure all arrays exist in the output even if empty.
+  `;
+
+  const handleMarking = async () => {
+    if (!response.trim()) return;
+    setIsMarking(true);
+    setError(null);
+
+    const payload = {
+      contents: [{
+        parts: [{ 
+          text: `Mark this student response against the provided criteria and return JSON: "${response}"` 
+        }]
+      }],
+      systemInstruction: {
+        parts: [{ text: systemInstruction }]
+      },
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          required: ["grade", "pointsHit", "feedback", "nextSteps"],
+          properties: {
+            grade: { type: "STRING" },
+            pointsHit: {
+              type: "OBJECT",
+              required: ["achievement", "merit", "excellence"],
+              properties: {
+                achievement: { type: "ARRAY", items: { type: "NUMBER" } },
+                merit: { type: "ARRAY", items: { type: "NUMBER" } },
+                excellence: { type: "ARRAY", items: { type: "NUMBER" } }
+              }
+            },
+            feedback: { type: "STRING" },
+            nextSteps: { type: "STRING" }
+          }
+        }
+      }
+    };
+
+    let retries = 0;
+    const maxRetries = 5;
+    
+    const callApi = async () => {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        
+        if (!res.ok) throw new Error('API Error');
+        const data = await res.json();
+        const feedbackJson = JSON.parse(data.candidates[0].content.parts[0].text);
+        setResult(feedbackJson);
+      } catch (err) {
+        if (retries < maxRetries) {
+          retries++;
+          const delay = Math.pow(2, retries) * 1000;
+          setTimeout(callApi, delay);
+        } else {
+          setError("I'm having trouble reaching the marking assistant. Please try again in a moment.");
+        }
+      } finally {
+        setIsMarking(false);
+      }
+    };
+
+    callApi();
+  };
+
+  const MarkingTable = ({ type, title, points, achievedIndices = [] }) => {
+    // Defensive check to ensure achievedIndices is an array
+    const safeIndices = Array.isArray(achievedIndices) ? achievedIndices : [];
+    
+    return (
+      <div className="mb-6 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className={`px-4 py-2 font-bold text-white ${
+          type === 'achievement' ? 'bg-blue-600' : 
+          type === 'merit' ? 'bg-purple-600' : 'bg-amber-600'
+        }`}>
+          {title}
+        </div>
+        <div className="divide-y divide-slate-100">
+          {points.map((point, idx) => {
+            const isAchieved = safeIndices.includes(idx + 1);
+            return (
+              <div key={idx} className={`flex items-start gap-3 p-3 transition-colors ${isAchieved ? 'bg-green-50' : 'bg-white opacity-60'}`}>
+                {isAchieved ? (
+                  <CheckCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-green-600" />
+                ) : (
+                  <XCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-slate-300" />
+                )}
+                <span className={`text-sm ${isAchieved ? 'font-medium text-green-900' : 'text-slate-500'}`}>
+                  {point}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans text-slate-900">
+      <div className="mx-auto max-w-4xl">
+        <header className="mb-8 text-center">
+          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 md:text-4xl">
+            NCEA Biology <span className="text-blue-600">Marking Assistant</span>
+          </h1>
+          <p className="mt-2 text-slate-600">Standard 91156: Respiration in the Mako Shark</p>
+        </header>
+
+        {!result ? (
+          <div className="rounded-2xl bg-white p-6 shadow-xl border border-slate-100">
+            <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-blue-600 uppercase tracking-wider">
+              <ClipboardCheck className="h-4 w-4" />
+              Student Submission
+            </div>
+            <textarea
+              className="min-h-[300px] w-full rounded-xl border border-slate-200 p-4 text-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-all outline-none"
+              placeholder="Paste your practice exam response here..."
+              value={response}
+              onChange={(e) => setResponse(e.target.value)}
+              disabled={isMarking}
+            />
+            <button
+              onClick={handleMarking}
+              disabled={isMarking || !response.trim()}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-4 text-lg font-bold text-white transition-all hover:bg-blue-700 disabled:bg-slate-300 shadow-lg shadow-blue-200"
+            >
+              {isMarking ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  Marking Response...
+                </>
+              ) : (
+                <>
+                  <ChevronRight className="h-5 w-5" />
+                  Submit for Feedback
+                </>
+              )}
+            </button>
+            {error && (
+              <div className="mt-4 flex items-center gap-2 rounded-lg bg-red-50 p-3 text-red-700 border border-red-100">
+                <AlertCircle className="h-5 w-5" />
+                {error}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="flex flex-col md:flex-row items-center justify-between rounded-2xl bg-white p-6 shadow-lg border-l-8 border-l-blue-600">
+              <div>
+                <h2 className="text-sm font-bold uppercase tracking-widest text-slate-400">Current Grade</h2>
+                <div className="text-6xl font-black text-slate-900">{result.grade || 'N/A'}</div>
+              </div>
+              <div className="mt-4 md:mt-0 text-right">
+                <button 
+                  onClick={() => setResult(null)}
+                  className="text-sm font-medium text-blue-600 hover:underline"
+                >
+                  ← Try another response
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-6 md:grid-cols-2">
+              <div className="rounded-2xl bg-white p-6 shadow-md border border-slate-100">
+                <div className="mb-3 flex items-center gap-2 font-bold text-slate-800">
+                  <FileText className="h-5 w-5 text-blue-500" />
+                  Marker Feedback
+                </div>
+                <p className="text-slate-600 leading-relaxed">{result.feedback}</p>
+              </div>
+              <div className="rounded-2xl bg-green-50 p-6 shadow-md border border-green-100">
+                <div className="mb-3 flex items-center gap-2 font-bold text-green-800">
+                  <ArrowUpCircle className="h-5 w-5 text-green-600" />
+                  How to Improve
+                </div>
+                <p className="text-green-900 leading-relaxed font-medium">{result.nextSteps}</p>
+              </div>
+            </div>
+
+            <div className="mt-8">
+              <h3 className="mb-4 text-xl font-bold text-slate-800">Marking Schedule Coverage</h3>
+              
+              <MarkingTable 
+                type="achievement"
+                title="Achievement Criteria"
+                points={[
+                  "Describe anaerobic respiration (equation/no O2)",
+                  "Describe aerobic respiration (equation/O2 present)",
+                  "Identify locations (Cytoplasm vs Mitochondria)",
+                  "Describe one advantage/disadvantage of anaerobic",
+                  "Describe one advantage/disadvantage of aerobic"
+                ]}
+                achievedIndices={result.pointsHit?.achievement}
+              />
+
+              <MarkingTable 
+                type="merit"
+                title="Merit Criteria (Explanation)"
+                points={[
+                  "Explain anaerobic process + products/toxic links",
+                  "Explain aerobic process + products/location specifics",
+                  "Explain advantage of anaerobic (Speed/No O2)",
+                  "Explain disadvantage of anaerobic (Toxicity/Cramps/Efficiency)",
+                  "Explain advantage of aerobic (Efficiency/ATP amount)",
+                  "Explain disadvantage of aerobic (Slower/O2 requirement)"
+                ]}
+                achievedIndices={result.pointsHit?.merit}
+              />
+
+              <MarkingTable 
+                type="excellence"
+                title="Excellence Criteria (Discussion)"
+                points={[
+                  "Discuss Where and When (Linked to specific shark behavior)",
+                  "Discuss Aerobic advantages/disadvantages in shark context",
+                  "Discuss Anaerobic advantages/disadvantages in shark context"
+                ]}
+                achievedIndices={result.pointsHit?.excellence}
+              />
+            </div>
+          </div>
+        )}
+        
+        <footer className="mt-12 border-t border-slate-200 py-6 text-center text-sm text-slate-400">
+          Developed for Year 12 Biology Students • NCEA Level 2 (91156)
+        </footer>
+      </div>
+    </div>
+  );
+};
+
+export default App;
